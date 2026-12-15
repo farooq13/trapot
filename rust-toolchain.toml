@@ -1,0 +1,7 @@
+# Host toolchain used for formatting, linting and the LiteSVM tests.
+# (The on-chain build uses the Solana platform tools' own Rust, installed by
+# `cargo build-sbf` / `anchor build`.)
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

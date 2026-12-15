@@ -1,0 +1,118 @@
+# CI for the Anchor program and its LiteSVM requirement tests.
+#
+# Runs on any change under programs/ or tests/ (or to this workflow itself).
+# Mirrors the local workflow documented in docs/plan/github-project-plan.md:
+# format -> lint (deny warnings) -> build to SBF bytecode -> run the
+# requirement tests (named req_XX_...) against that build -> audit.
+name: program
+
+on:
+  pull_request:
+    paths:
+      - "programs/**"
+      - "tests/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/program.yml"
+  push:
+    branches: [main]
+    paths:
+      - "programs/**"
+      - "tests/**"
+
+# A newer push on the same branch cancels an in-flight run for it, so CI
+# minutes aren't spent on a commit that is already superseded.
+concurrency:
+  group: program-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in sync with Cargo.toml's [workspace.package].rust-version and the
+  # host Rust pinned in rust-toolchain.toml.
+  SOLANA_PLATFORM_TOOLS_VERSION: v1.58
+
+jobs:
+  format-and-lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the host Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+  build-and-test:
+    name: Build (SBF) and run requirement tests
+    runs-on: ubuntu-latest
+    needs: format-and-lint
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the host Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache cargo registry, build artifacts and platform-tools
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: ~/.cache/solana
+
+      - name: Install cargo-build-sbf
+        run: cargo install cargo-build-sbf --locked
+
+      - name: Build the program to SBF bytecode
+        run: cargo build-sbf --manifest-path programs/trapot/Cargo.toml
+
+      - name: Run the LiteSVM requirement tests
+        run: cargo test -p trapot-tests --all-targets
+
+      - name: Check every requirement has a matching test
+        # TRP-023 (Sprint 4). Until then this step is advisory, not blocking:
+        # it is allowed to fail without failing the job, and the script
+        # itself will be added when the spec reaches 50/50 passing tests.
+        continue-on-error: true
+        run: |
+          if [ -x scripts/check-requirement-coverage.sh ]; then
+            scripts/check-requirement-coverage.sh
+          else
+            echo "scripts/check-requirement-coverage.sh not added yet (TRP-023)."
+          fi
+
+  security-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the host Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: cargo audit
+        # RUSTSEC advisories evolve independently of our own commits, so a
+        # new advisory can fail this job without any code change here. Until
+        # the project has a documented exception process (an .cargo/audit.toml
+        # ignore list with a reason per entry), this step warns rather than
+        # blocks merges.
+        continue-on-error: true
+        run: cargo audit

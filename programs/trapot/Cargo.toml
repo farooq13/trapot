@@ -1,0 +1,36 @@
+[package]
+name = "trapot"
+description = "Trapot: a non-custodial, rule-bound trading agent for Solana tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "trapot"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+anchor-debug = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { workspace = true }
+anchor-spl = { workspace = true }
+
+[lints.rust]
+# Anchor's `#[program]` macro expands to code that checks these two cfgs for
+# optional custom-heap/custom-panic overrides we don't use; cfgs it checks on
+# our behalf are not ones our own Cargo.toml declares, so rustc's check-cfg
+# lint must be told about them explicitly, or every build warns.
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("custom-heap"))',
+    'cfg(feature, values("custom-panic"))',
+] }

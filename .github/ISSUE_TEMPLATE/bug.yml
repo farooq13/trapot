@@ -1,0 +1,42 @@
+name: Bug report
+description: Something behaves differently from the specification or a reasonable expectation
+labels: ["type:bug", "needs-triage"]
+body:
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: traces
+    attributes:
+      label: Related requirement (if any)
+      placeholder: REQ-14
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["On-chain", "Frontend", "Backend", "Agent", "DevOps", "Docs"]
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: P0 if funds, keys, or the sprint goal are at risk.
+      options: ["P0 Critical", "P1 High", "P2 Medium", "P3 Low"]
+    validations:
+      required: true

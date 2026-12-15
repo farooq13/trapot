@@ -1,0 +1,41 @@
+# Trapot Cargo workspace.
+#
+# Two members:
+#   programs/trapot  the on-chain program (Anchor)
+#   tests            LiteSVM test harness and the requirement tests (REQ-xx)
+#
+# Dependency versions are pinned once here so the program and the tests can
+# never drift apart (a version mismatch between the Solana crates used by the
+# program and by LiteSVM is the most common cause of confusing type errors).
+[workspace]
+resolver = "2"
+members = ["programs/trapot", "tests"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/OWNER/trapot"
+rust-version = "1.89"
+
+[workspace.dependencies]
+anchor-lang = "1.2.2"
+anchor-spl = { version = "1.2.2", default-features = false, features = ["token", "token_2022", "associated_token", "mint", "solana-v3"] }
+litesvm = "0.18.4"
+litesvm-token = "0.18.4"
+
+# Release profile tuned for on-chain size and compute units (CU):
+#  - overflow-checks stays ON: a silent integer wrap in a funds program is a
+#    vulnerability, and the checked math costs very few CU.
+#  - lto = "fat" and codegen-units = 1 let the compiler inline across crates,
+#    which usually lowers both program size and CU usage.
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3
+incremental = false
+codegen-units = 1

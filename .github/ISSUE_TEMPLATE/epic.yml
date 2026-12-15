@@ -1,0 +1,22 @@
+name: Epic
+description: A body of related work spanning multiple sprints
+labels: ["type:epic"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+    validations:
+      required: true
+  - type: textarea
+    id: exit-criteria
+    attributes:
+      label: Exit criteria
+      description: What must be true for this epic to be done.
+    validations:
+      required: true
+  - type: input
+    id: milestone
+    attributes:
+      label: Target milestone
+      placeholder: e.g. M2 Devnet alpha
