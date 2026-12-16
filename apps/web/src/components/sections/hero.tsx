@@ -2,7 +2,6 @@ import { motion } from "motion/react";
 import { ArrowRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { MandateVisual } from "@/components/sections/mandate-visual";
 
 export function Hero() {
