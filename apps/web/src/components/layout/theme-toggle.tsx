@@ -17,7 +17,7 @@ export function ThemeToggle() {
       size="sm"
       onClick={toggleTheme}
       aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
-      className="px-2"
+      className="px-2 hover:cursor-pointer"
     >
       {isDark ? (
         <Sun className="size-4" aria-hidden="true" />
