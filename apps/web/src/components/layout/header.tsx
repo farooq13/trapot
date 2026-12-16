@@ -27,7 +27,7 @@ export function Header() {
           {/* Wallet connection lands with TRP-041 (Sprint 2); this button is
            * a deliberate, disabled placeholder so the layout and spacing are
            * already correct once it becomes real. */}
-          <Button size="sm" disabled title="Wallet connection arrives in Sprint 2">
+          <Button size="sm" disabled title="Wallet connection arrives in Sprint 2" className="hover:cursor-pointer">
             Connect wallet
           </Button>
         </div>

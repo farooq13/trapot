@@ -20,19 +20,12 @@ export function Hero() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, ease: "easeOut" }}
         >
-          <Badge tone="accent" className="mb-5">
-            Non-custodial · Solana devnet proof of concept
-          </Badge>
           <h1 className="font-display text-4xl leading-tight font-bold tracking-tight sm:text-5xl">
             Give your trading agent a budget it <span className="text-accent">cannot break.</span>
           </h1>
-          <p className="text-muted mt-5 max-w-xl text-lg">
-            Trapot funds a trading agent with a limited amount of USDC and a mandate: which markets,
-            how much leverage, how big a trade. Lose too much, and the program halts the agent
-            itself — before anyone has to notice.
-          </p>
+          
           <div className="mt-8 flex flex-wrap items-center gap-3">
-            <Button size="lg" disabled title="Agent creation arrives in Sprint 3">
+            <Button size="lg" disabled className="hover:cursor-pointer" title="Agent creation arrives in Sprint 3">
               Create an agent
               <ArrowRight className="size-4" aria-hidden="true" />
             </Button>
