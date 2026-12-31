@@ -1,15 +1,18 @@
 # Trapot Cargo workspace.
 #
-# Two members:
-#   programs/trapot  the on-chain program (Anchor)
-#   tests            LiteSVM test harness and the requirement tests (REQ-xx)
+# Three members:
+#   programs/trapot      the on-chain program (Anchor)
+#   programs/mock-swap   a deterministic stand-in swap venue, used only in
+#                        tests and local development (never deployed to devnet or mainnet)
+#                        until real jupiter integration lands (TRP-030)
+#   tests                LiteSVM test harness and the requirement tests (REQ-xx)
 #
 # Dependency versions are pinned once here so the program and the tests can
 # never drift apart (a version mismatch between the Solana crates used by the
 # program and by LiteSVM is the most common cause of confusing type errors).
 [workspace]
 resolver = "2"
-members = ["programs/trapot", "tests"]
+members = ["programs/trapot", "programs/mock-swap", "tests"]
 
 [workspace.package]
 version = "0.1.0"

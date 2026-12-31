@@ -8,6 +8,7 @@ skip-lint = false
 trapot = "HTGfGHNiGFuUihR1xTWJGceCRGW7KkQmj97SiMK9rgzo"
 
 [programs.localnet]
+mock-swap = "2SCPBL2F6sBEEZ2bekBbjzyzDCRe1xyqE8wzxfFiHPQG"
 trapot = "XeeNSj4se58uuhrULxMk2uXRpv3B1zNiwGhvKhLk2c9"
 
 [provider]

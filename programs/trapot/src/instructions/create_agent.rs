@@ -4,7 +4,7 @@ use anchor_spl::token::{Mint, Token, TokenAccount};
 
 use crate::constants::{AGENT_SEED, CONFIG_SEED};
 use crate::error::TrapotError;
-use crate::state::{Agent, Mandate, ProtocolConfig};
+use crate::state::{Agent, AgentStatus, Mandate, ProtocolConfig};
 
 /// IX-02. Accounts, as in the instruction card.
 #[derive(Accounts)]
@@ -50,8 +50,27 @@ pub struct CreateAgent<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(_ctx: Context<CreateAgent>, _agent_id: u64, _mandate: Mandate) -> Result<()> {
-    // TRP-014 (Sprint 2): validate max_loss > 0 (REQ-04) and expiry in the
-    // future (REQ-05), store the mandate (REQ-03), set status Active (REQ-42).
-    err!(TrapotError::NotImplemented)
+pub fn handler(ctx: Context<CreateAgent>, agent_id: u64, mandate: Mandate) -> Result<()> {
+    // REQ-04: the maximum loss must be a real limit, not a no-op one.
+    require!(mandate.max_loss > 0, TrapotError::InvalidMaxLoss);
+
+    // REQ-05: the expiry must still be ahead of us.
+    let now = Clock::get()?.unix_timestamp;
+    require!(mandate.expires_at > now, TrapotError::ExpiryNotInFuture);
+
+    // REQ-03, REQ-42: store the mandate and start the agent Active, with a
+    // clean slate. REQ-45 (no duplicate agent ID) is enforced by `init` on
+    // the `agent` account itself: a repeat fails in the System program
+    // before this handler runs at all.
+    let agent = &mut ctx.accounts.agent;
+    agent.trader = *ctx.accounts.trader.key;
+    agent.agent_id = agent_id;
+    agent.mandate = mandate;
+    agent.status = AgentStatus::Active;
+    agent.funded = 0;
+    agent.withdrawn = 0;
+    agent.realized_result = 0;
+    agent.bump = ctx.bumps.agent;
+
+    Ok(())
 }
