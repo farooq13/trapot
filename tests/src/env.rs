@@ -1,45 +1,44 @@
 //! A fresh LiteSVM world for one test.
 //!
-//! `TestEnv::new()` loads the compiled program, creates a USDC mint and
-//! airdrops SOL to a small cast of wallets. Every test builds its own
-//! environment, so tests are independent and can run in parallel.
+//! `TestEnv::new()` loads the compiled Trapot program and the mock swap
+//! program (TRP-011), creates a USDC mint and a second "token" mint — both
+//! minted on demand through the mock swap's own `test_mint_to` instruction,
+//! since its PDA is their mint authority (see the module doc on
+//! `mock_swap::TestMintTo`) — and airdrops SOL to a small cast of wallets.
+//! Every test builds its own environment, so tests are independent and can
+//! run in parallel.
 //!
-//! The program must be built first (`anchor build` or `cargo build-sbf`). Its
-//! path is read from `TRAPOT_SO` or defaults to `target/deploy/trapot.so`.
+//! Both programs must be built first (`anchor build` or `cargo build-sbf`
+//! for each). Their paths are read from `TRAPOT_SO` / `MOCK_SWAP_SO`, or
+//! default to `target/deploy/<name>.so`.
 
 use std::path::PathBuf;
 
 use anchor_lang::{AccountDeserialize, AccountSerialize};
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
 use litesvm::LiteSVM;
-use litesvm_token::{CreateAssociatedTokenAccount, CreateMint, MintTo};
+use litesvm_token::CreateMint;
 use solana_address::Address;
 use solana_clock::Clock;
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
+use solana_loader_v3_interface::state::UpgradeableLoaderState;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
-use trapot::state::{Agent, AgentStatus, Mandate, ProtocolConfig};
+use trapot::state::{Agent, AgentStatus, Mandate, Position, ProtocolConfig};
 
 use crate::ix;
 
 /// USDC has 6 decimals: one whole USDC is 1,000,000 base units.
 pub const USDC_DECIMALS: u8 = 6;
 pub const USDC: u64 = 1_000_000;
-
-/// Stand-in for the allowed swap program until the mock swap program exists
-/// (TRP-011). The SPL Token program is a real, executable program, which is
-/// all IX-01 needs from it today.
-pub const SWAP_PROGRAM_STAND_IN: Address = anchor_spl::token::ID;
+/// The mock "token" (T in the specification's examples) also uses 6
+/// decimals, purely so the fixed-rate arithmetic in `mock_swap` stays simple.
+pub const TOKEN_DECIMALS: u8 = 6;
 
 /// Seconds in one day, used for expiry times.
 pub const DAY: i64 = 86_400;
 
-// `FailedTransactionMetadata` (LiteSVM's own type, not ours to shrink) is
-// large, which clippy flags on every function returning this alias. Test
-// helpers are not a hot path, so the extra copy is an acceptable trade for
-// matching LiteSVM's own API shape everywhere in this crate.
-#[allow(clippy::result_large_err)]
 pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
 
 pub struct TestEnv {
@@ -55,7 +54,8 @@ pub struct TestEnv {
     /// A wallet with no role, used to try forbidden actions.
     pub stranger: Keypair,
     pub usdc_mint: Address,
-    usdc_mint_authority: Keypair,
+    /// The traded token ("T" in the specification's examples).
+    pub token_mint: Address,
 }
 
 impl Default for TestEnv {
@@ -65,40 +65,78 @@ impl Default for TestEnv {
 }
 
 impl TestEnv {
-    /// Where the compiled program is read from.
-    fn program_path() -> PathBuf {
-        std::env::var_os("TRAPOT_SO")
+    fn program_path(env_var: &str, file_name: &str) -> PathBuf {
+        std::env::var_os(env_var)
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/deploy/trapot.so")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../target/deploy/{file_name}"))
             })
     }
 
     pub fn new() -> Self {
         let mut svm = LiteSVM::new();
 
-        let path = Self::program_path();
-        svm.add_program_from_file(trapot::ID, &path)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "could not load the Trapot program from {}: {error:?}\n\
-                 Build it first with `anchor build` (or `cargo build-sbf`).",
-                    path.display()
-                )
-            });
+        for (program_id, env_var, file_name) in [
+            (trapot::ID, "TRAPOT_SO", "trapot.so"),
+            (mock_swap::ID, "MOCK_SWAP_SO", "mock_swap.so"),
+        ] {
+            let path = Self::program_path(env_var, file_name);
+            svm.add_program_from_file(program_id, &path)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "could not load program {program_id} from {}: {error:?}\n\
+                     Build it first with `anchor build` (or `cargo build-sbf`).",
+                        path.display()
+                    )
+                });
+        }
 
         let admin = funded_wallet(&mut svm);
         let trader = funded_wallet(&mut svm);
         let agent_wallet = funded_wallet(&mut svm);
         let guardian = funded_wallet(&mut svm);
         let stranger = funded_wallet(&mut svm);
-        let usdc_mint_authority = funded_wallet(&mut svm);
 
+        // `add_program_from_file` deploys Trapot with no upgrade authority
+        // (`upgrade_authority_address: None`), so nobody could ever pass its
+        // own REQ-43 check as written. Rewrite just the metadata header of
+        // the ProgramData account to name `admin` as the authority — the
+        // program bytes that follow are left untouched.
+        let programdata_address = ix::program_data_pda(&trapot::ID);
+        let mut programdata_account = svm
+            .get_account(&programdata_address)
+            .expect("Trapot's ProgramData account should exist after loading it");
+        let metadata_len = UpgradeableLoaderState::size_of_programdata_metadata();
+        let metadata = bincode::serialize(&UpgradeableLoaderState::ProgramData {
+            slot: 0,
+            upgrade_authority_address: Some(admin.pubkey()),
+        })
+        .expect("serialize the ProgramData metadata");
+        programdata_account.data[..metadata_len].copy_from_slice(&metadata);
+        svm.set_account(programdata_address, programdata_account)
+            .expect("rewrite Trapot's ProgramData account's upgrade authority");
+
+        // Both mints are minted only through `mock_swap::test_mint_to`
+        // (its PDA is their authority), so the same mint used for a real
+        // swap's internal crediting also works for a test's own `give_usdc`
+        // / `give_token` fixtures — one mint, one authority, no special case.
+        let mock_swap_authority = ix::mock_swap_authority_pda();
         let usdc_mint = CreateMint::new(&mut svm, &admin)
-            .authority(&usdc_mint_authority.pubkey())
+            .authority(&mock_swap_authority)
             .decimals(USDC_DECIMALS)
             .send()
             .expect("create the USDC mint");
+        // Both authorities start active (not revoked) — mock-swap needs its
+        // own mint authority to simulate a sale's payout, and a non-revoked
+        // freeze authority is the realistic "not yet vetted" starting state
+        // REQ-19's own test deliberately exercises.
+        let token_mint = CreateMint::new(&mut svm, &admin)
+            .authority(&mock_swap_authority)
+            .freeze_authority(&mock_swap_authority)
+            .decimals(TOKEN_DECIMALS)
+            .send()
+            .expect("create the token mint");
 
         Self {
             svm,
@@ -108,19 +146,18 @@ impl TestEnv {
             guardian,
             stranger,
             usdc_mint,
-            usdc_mint_authority,
+            token_mint,
         }
     }
 
     // --- sending transactions ------------------------------------------
 
     /// Sends one instruction. The first signer pays the fee.
-    // See the note on `TxResult` for why this large `Err` variant is fine here.
     #[allow(clippy::result_large_err)]
-    pub fn send(&mut self, ix: Instruction, signers: &[&Keypair]) -> TxResult {
+    pub fn send(&mut self, instruction: Instruction, signers: &[&Keypair]) -> TxResult {
         let payer = signers[0].pubkey();
         let tx = Transaction::new_signed_with_payer(
-            &[ix],
+            &[instruction],
             Some(&payer),
             signers,
             self.svm.latest_blockhash(),
@@ -146,22 +183,41 @@ impl TestEnv {
         self.svm.set_sysvar(&clock);
     }
 
-    // --- tokens ---------------------------------------------------------
+    // --- tokens -----------------------------------------------------------
 
-    /// Gives `owner` an associated USDC account holding `amount` base units
-    /// and returns its address.
-    pub fn give_usdc(&mut self, owner: &Address, amount: u64) -> Address {
-        let ata = CreateAssociatedTokenAccount::new(&mut self.svm, &self.admin, &self.usdc_mint)
-            .owner(owner)
-            .send()
-            .expect("create a USDC token account");
+    /// Gives `owner` an associated token account for `mint` holding `amount`
+    /// base units (creating the account first if needed), by calling
+    /// `mock_swap::test_mint_to`. Used for both `usdc_mint` and `token_mint`.
+    #[allow(clippy::result_large_err)]
+    pub fn mint_to_owner(&mut self, mint: &Address, owner: &Address, amount: u64) -> Address {
+        let ata = anchor_spl::associated_token::get_associated_token_address(owner, mint);
+        if self.svm.get_account(&ata).is_none() {
+            let admin = self.admin.insecure_clone();
+            let create_ata_ix =
+                spl_associated_token_account_instruction(&admin.pubkey(), owner, mint);
+            expect_setup(
+                self.send(create_ata_ix, &[&admin]),
+                "create a token account",
+            );
+        }
         if amount > 0 {
-            MintTo::new(&mut self.svm, &self.admin, &self.usdc_mint, &ata, amount)
-                .owner(&self.usdc_mint_authority)
-                .send()
-                .expect("mint USDC");
+            let mint_ix = ix::mock_swap_test_mint_to(mint, &ata, amount);
+            let admin = self.admin.insecure_clone();
+            expect_setup(self.send(mint_ix, &[&admin]), "test_mint_to");
         }
         ata
+    }
+
+    /// Gives `owner` a USDC account holding `amount` base units.
+    pub fn give_usdc(&mut self, owner: &Address, amount: u64) -> Address {
+        let usdc_mint = self.usdc_mint;
+        self.mint_to_owner(&usdc_mint, owner, amount)
+    }
+
+    /// Gives `owner` a token ("T") account holding `amount` base units.
+    pub fn give_token(&mut self, owner: &Address, amount: u64) -> Address {
+        let token_mint = self.token_mint;
+        self.mint_to_owner(&token_mint, owner, amount)
     }
 
     /// Token balance of any SPL token account (0 if it does not exist).
@@ -184,6 +240,10 @@ impl TestEnv {
         self.read(&ix::agent_pda(trader, agent_id))
     }
 
+    pub fn position(&self, agent: &Address, mint: &Address) -> Option<Position> {
+        self.read(&ix::position_pda(agent, mint))
+    }
+
     fn read<T: AccountDeserialize>(&self, address: &Address) -> Option<T> {
         let account = self.svm.get_account(address)?;
         T::try_deserialize(&mut account.data.as_slice()).ok()
@@ -193,7 +253,10 @@ impl TestEnv {
 
     /// A valid default mandate: the standard test fixture from the spec
     /// (maximum trade 200 USDC, maximum loss 100 USDC, an expiry a week
-    /// ahead, both token criteria on).
+    /// ahead). The token criteria are off here because `token_mint` itself
+    /// keeps an active mint authority throughout every test (mock-swap
+    /// needs it to simulate payouts) — REQ-18 and REQ-19 each build their
+    /// own mandate with the relevant criterion turned on instead.
     pub fn default_mandate(&self) -> Mandate {
         Mandate {
             agent_wallet: self.agent_wallet.pubkey(),
@@ -201,52 +264,46 @@ impl TestEnv {
             max_trade: 200 * USDC,
             max_loss: 100 * USDC,
             expires_at: self.now() + 7 * DAY,
-            require_no_mint_authority: true,
-            require_no_freeze_authority: true,
+            require_no_mint_authority: false,
+            require_no_freeze_authority: false,
         }
     }
 
-    /// Given an initialized protocol with the given funds ceiling.
-    ///
-    /// Panics if the call fails. Use this (Sprint 2 onward) once IX-01 is
-    /// implemented and this Given-step must always succeed.
+    /// Given an initialized protocol with the given funds ceiling, allowing
+    /// `mock_swap` as the one swap program.
     pub fn init_protocol(&mut self, funds_ceiling: u64) {
-        expect_setup(self.try_init_protocol(funds_ceiling), "initialize_protocol");
-    }
-
-    /// Same as [`Self::init_protocol`], but returns the result instead of
-    /// asserting success.
-    ///
-    /// For the Sprint 1 requirement tests (TRP-012): IX-01 is still a
-    /// tests-first stub, so this Given-step cannot succeed yet. Tests use
-    /// this method so that the setup itself does not panic, and check
-    /// afterwards (with `env.config()`) whether it actually ran.
-    #[allow(clippy::result_large_err)]
-    pub fn try_init_protocol(&mut self, funds_ceiling: u64) -> TxResult {
         let ix = ix::initialize_protocol(
             &self.admin.pubkey(),
             &self.usdc_mint,
-            &SWAP_PROGRAM_STAND_IN,
+            &mock_swap::ID,
             funds_ceiling,
         );
         let admin = self.admin.insecure_clone();
-        self.send(ix, &[&admin])
+        expect_setup(self.send(ix, &[&admin]), "initialize_protocol");
     }
 
-    /// Given an Active agent owned by the default trader. Panics on failure;
-    /// see [`Self::init_protocol`] for why.
+    /// Given an Active agent owned by the default trader, with `agent_id`.
     pub fn create_default_agent(&mut self, agent_id: u64) {
-        expect_setup(self.try_create_default_agent(agent_id), "create_agent");
-    }
-
-    /// Same as [`Self::create_default_agent`], but returns the result
-    /// instead of asserting success. See [`Self::try_init_protocol`].
-    #[allow(clippy::result_large_err)]
-    pub fn try_create_default_agent(&mut self, agent_id: u64) -> TxResult {
         let mandate = self.default_mandate();
         let ix = ix::create_agent(&self.trader.pubkey(), &self.usdc_mint, agent_id, mandate);
         let trader = self.trader.insecure_clone();
-        self.send(ix, &[&trader])
+        expect_setup(self.send(ix, &[&trader]), "create_agent");
+    }
+
+    /// Given an Active, funded agent (`agent_id`) holding `usdc_amount` USDC.
+    pub fn create_and_fund_default_agent(&mut self, agent_id: u64, usdc_amount: u64) {
+        self.create_default_agent(agent_id);
+        let trader_pubkey = self.trader.pubkey();
+        self.give_usdc(&trader_pubkey, usdc_amount);
+        let ix = ix::fund_agent(
+            &trader_pubkey,
+            &trader_pubkey,
+            agent_id,
+            &self.usdc_mint,
+            usdc_amount,
+        );
+        let trader = self.trader.insecure_clone();
+        expect_setup(self.send(ix, &[&trader]), "fund_agent");
     }
 
     // --- test-only state edits -------------------------------------------
@@ -270,6 +327,15 @@ impl TestEnv {
         let mut config = self.config().expect("protocol is initialized");
         config.total_funded = total_funded;
         self.write(&address, &config);
+    }
+
+    /// Overwrites an agent's net realized result, so a test can start a sale
+    /// close to the mandate's loss limit without first placing many trades.
+    pub fn force_realized_result(&mut self, trader: &Address, agent_id: u64, realized_result: i64) {
+        let address = ix::agent_pda(trader, agent_id);
+        let mut agent = self.agent(trader, agent_id).expect("agent exists");
+        agent.realized_result = realized_result;
+        self.write(&address, &agent);
     }
 
     fn write<T: AccountSerialize>(&mut self, address: &Address, value: &T) {
@@ -297,4 +363,29 @@ fn funded_wallet(svm: &mut LiteSVM) -> Keypair {
 #[track_caller]
 fn expect_setup(result: TxResult, step: &str) {
     crate::assert::expect_ok(result, &format!("the setup step `{step}`"));
+}
+
+/// Builds the Associated Token program's `create` instruction directly
+/// (rather than depending on `anchor_spl::associated_token::Create`'s own
+/// CPI-only builder), since this is called from the test driver, not from
+/// inside a program. `payer` funds the new account and signs; `owner` is the
+/// wallet the token account belongs to and need not sign at all.
+fn spl_associated_token_account_instruction(
+    payer: &Address,
+    owner: &Address,
+    mint: &Address,
+) -> Instruction {
+    let ata = anchor_spl::associated_token::get_associated_token_address(owner, mint);
+    Instruction {
+        program_id: anchor_spl::associated_token::ID,
+        accounts: vec![
+            solana_instruction::AccountMeta::new(payer.to_owned(), true),
+            solana_instruction::AccountMeta::new(ata, false),
+            solana_instruction::AccountMeta::new_readonly(owner.to_owned(), false),
+            solana_instruction::AccountMeta::new_readonly(mint.to_owned(), false),
+            solana_instruction::AccountMeta::new_readonly(anchor_lang::system_program::ID, false),
+            solana_instruction::AccountMeta::new_readonly(anchor_spl::token::ID, false),
+        ],
+        data: vec![],
+    }
 }

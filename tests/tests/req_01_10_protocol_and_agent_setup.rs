@@ -1,17 +1,10 @@
 //! Requirement tests for UC-01 "Set protocol limits", UC-02 "Create an agent
 //! with a mandate" and UC-03 "Fund the risk budget" (REQ-01 to REQ-10).
 //!
-//! TRP-012 (Sprint 1): written *before* IX-01 to IX-03 exist (TRP-013 to
-//! TRP-015, Sprint 2). Every test asserts the *final* behaviour the
-//! requirement describes, so each one is expected to fail right now ("red"),
-//! for one of two reasons:
-//!   - a direct assertion fails (the handler is a stub that always returns
-//!     `NotImplemented`, so nothing it claims to do actually happened), or
-//!   - a Given-step panics while setting up a *later* instruction's test,
-//!     because an *earlier* instruction it depends on is also a stub.
-//!
-//! As each instruction is implemented, the tests whose dependencies are now
-//! satisfied turn green, in the order IX-01, IX-02, IX-03.
+//! TRP-012: written *before* IX-01 to IX-03 existed (TRP-013 to TRP-015),
+//! asserting the *final* behaviour each requirement describes rather than
+//! the tests-first stub's placeholder error. IX-01 to IX-03 are now
+//! implemented and every test here passes.
 //!
 //! Run with:
 //!   anchor build   # or: cargo build-sbf --manifest-path programs/trapot/Cargo.toml
@@ -35,7 +28,7 @@ fn req_01_initialize_records_the_protocol_settings() {
     let config = env.config().expect("the config account should now exist");
     assert_eq!(config.admin, env.admin.pubkey());
     assert_eq!(config.quote_mint, env.usdc_mint);
-    assert_eq!(config.swap_program, SWAP_PROGRAM_STAND_IN);
+    assert_eq!(config.swap_program, mock_swap::ID);
     assert_eq!(config.funds_ceiling, 10_000 * USDC);
     assert_eq!(config.total_funded, 0);
 }
@@ -52,7 +45,7 @@ fn req_02_refuses_to_initialize_twice() {
     let ix = trapot_tests::ix::initialize_protocol(
         &env.admin.pubkey(),
         &env.usdc_mint,
-        &SWAP_PROGRAM_STAND_IN,
+        &mock_swap::ID,
         999 * USDC,
     );
     let admin = env.admin.insecure_clone();
@@ -62,27 +55,22 @@ fn req_02_refuses_to_initialize_twice() {
     // exists; there is no Trapot error code for that, so only "it failed" is
     // checked here (see the note on `expect_failed`).
     expect_failed(result);
-    let config = env
-        .config()
-        .expect("the original settings must still exist");
-    assert_eq!(
-        config.funds_ceiling,
-        10_000 * USDC,
-        "settings must be unchanged"
-    );
+    let config = env.config().expect("the original settings must still exist");
+    assert_eq!(config.funds_ceiling, 10_000 * USDC, "settings must be unchanged");
 }
 
 /// REQ-03 (UC-02): creating an agent stores the trader's mandate.
+/// REQ-42 (UC-02): a newly created agent's status is Active.
 ///
 /// Given an initialized protocol, when trader T creates an agent with a
-/// mandate, then the agent stores that mandate, with 0 USDC funded and a net
-/// realized result of 0.
+/// mandate, then the agent stores that mandate, with 0 USDC funded, a net
+/// realized result of 0, and status Active.
 #[test]
-fn req_03_create_agent_stores_the_mandate() {
+fn req_03_42_create_agent_stores_the_mandate_and_starts_active() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
+    env.init_protocol(10_000 * USDC);
 
-    env.create_default_agent(1); // depends on IX-02; panics (red) until it exists
+    env.create_default_agent(1);
 
     let trader_pubkey = env.trader.pubkey();
     let agent = env
@@ -91,6 +79,8 @@ fn req_03_create_agent_stores_the_mandate() {
     assert_eq!(agent.trader, trader_pubkey);
     assert_eq!(agent.agent_id, 1);
     assert_eq!(agent.mandate, env.default_mandate());
+    // REQ-42: a newly created agent's status is Active.
+    assert_eq!(agent.status, trapot::state::AgentStatus::Active);
     assert_eq!(agent.funded, 0);
     assert_eq!(agent.withdrawn, 0);
     assert_eq!(agent.realized_result, 0);
@@ -103,7 +93,7 @@ fn req_03_create_agent_stores_the_mandate() {
 #[test]
 fn req_04_refuses_zero_max_loss() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
+    env.init_protocol(10_000 * USDC);
 
     let mut mandate = env.default_mandate();
     mandate.max_loss = 0;
@@ -112,10 +102,7 @@ fn req_04_refuses_zero_max_loss() {
     let result = env.send(ix, &[&trader]);
 
     expect_refused(result, TrapotError::InvalidMaxLoss);
-    assert!(
-        env.agent(&env.trader.pubkey(), 1).is_none(),
-        "no agent should exist"
-    );
+    assert!(env.agent(&env.trader.pubkey(), 1).is_none(), "no agent should exist");
 }
 
 /// REQ-05 (UC-02): an expiry that is not in the future is refused.
@@ -125,7 +112,7 @@ fn req_04_refuses_zero_max_loss() {
 #[test]
 fn req_05_refuses_expiry_not_in_future() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
+    env.init_protocol(10_000 * USDC);
 
     let mut mandate = env.default_mandate();
     mandate.expires_at = env.now(); // not strictly in the future
@@ -134,10 +121,7 @@ fn req_05_refuses_expiry_not_in_future() {
     let result = env.send(ix, &[&trader]);
 
     expect_refused(result, TrapotError::ExpiryNotInFuture);
-    assert!(
-        env.agent(&env.trader.pubkey(), 1).is_none(),
-        "no agent should exist"
-    );
+    assert!(env.agent(&env.trader.pubkey(), 1).is_none(), "no agent should exist");
 }
 
 /// REQ-06 (UC-03): funding moves USDC into the agent's balance.
@@ -148,23 +132,17 @@ fn req_05_refuses_expiry_not_in_future() {
 #[test]
 fn req_06_funding_moves_usdc_into_the_agents_balance() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
-    env.create_default_agent(1); // depends on IX-02
+    env.init_protocol(10_000 * USDC);
+    env.create_default_agent(1);
     let trader_pubkey = env.trader.pubkey();
     let trader_usdc = env.give_usdc(&trader_pubkey, 1_000 * USDC);
 
-    let ix = trapot_tests::ix::fund_agent(
-        &trader_pubkey,
-        &trader_pubkey,
-        1,
-        &env.usdc_mint,
-        1_000 * USDC,
-    );
+    let ix = trapot_tests::ix::fund_agent(&trader_pubkey, &trader_pubkey, 1, &env.usdc_mint, 1_000 * USDC);
     let trader = env.trader.insecure_clone();
     let result = env.send(ix, &[&trader]);
 
     expect_ok(result, "fund_agent");
-    let vault = trapot_tests::ix::agent_usdc_vault(
+    let vault = trapot_tests::ix::agent_token_vault(
         &trapot_tests::ix::agent_pda(&trader_pubkey, 1),
         &env.usdc_mint,
     );
@@ -179,19 +157,13 @@ fn req_06_funding_moves_usdc_into_the_agents_balance() {
 #[test]
 fn req_07_funding_raises_total_funded() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
-    env.create_default_agent(1); // depends on IX-02
+    env.init_protocol(10_000 * USDC);
+    env.create_default_agent(1);
     assert_eq!(env.config().unwrap().total_funded, 0);
     let trader_pubkey = env.trader.pubkey();
     env.give_usdc(&trader_pubkey, 1_000 * USDC);
 
-    let ix = trapot_tests::ix::fund_agent(
-        &trader_pubkey,
-        &trader_pubkey,
-        1,
-        &env.usdc_mint,
-        1_000 * USDC,
-    );
+    let ix = trapot_tests::ix::fund_agent(&trader_pubkey, &trader_pubkey, 1, &env.usdc_mint, 1_000 * USDC);
     let trader = env.trader.insecure_clone();
     let result = env.send(ix, &[&trader]);
 
@@ -206,22 +178,17 @@ fn req_07_funding_raises_total_funded() {
 #[test]
 fn req_08_only_the_agents_trader_may_fund_it() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
-    env.create_default_agent(1); // depends on IX-02
+    env.init_protocol(10_000 * USDC);
+    env.create_default_agent(1);
     let trader_a = env.trader.pubkey();
     let trader_b = env.stranger.insecure_clone();
     let stranger_usdc = env.give_usdc(&trader_b.pubkey(), 1_000 * USDC);
 
-    let ix =
-        trapot_tests::ix::fund_agent(&trader_b.pubkey(), &trader_a, 1, &env.usdc_mint, 100 * USDC);
+    let ix = trapot_tests::ix::fund_agent(&trader_b.pubkey(), &trader_a, 1, &env.usdc_mint, 100 * USDC);
     let result = env.send(ix, &[&trader_b]);
 
     expect_refused(result, TrapotError::NotAgentTrader);
-    assert_eq!(
-        env.token_balance(&stranger_usdc),
-        1_000 * USDC,
-        "nothing should have moved"
-    );
+    assert_eq!(env.token_balance(&stranger_usdc), 1_000 * USDC, "nothing should have moved");
 }
 
 /// REQ-09 (UC-03, UC-07): a non-Active agent cannot be funded.
@@ -236,19 +203,13 @@ fn req_08_only_the_agents_trader_may_fund_it() {
 #[test]
 fn req_09_refuses_to_fund_a_non_active_agent() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
-    env.create_default_agent(1); // depends on IX-02
+    env.init_protocol(10_000 * USDC);
+    env.create_default_agent(1);
     let trader_pubkey = env.trader.pubkey();
     env.give_usdc(&trader_pubkey, 1_000 * USDC);
     env.force_agent_status(&trader_pubkey, 1, AgentStatus::Halted);
 
-    let ix = trapot_tests::ix::fund_agent(
-        &trader_pubkey,
-        &trader_pubkey,
-        1,
-        &env.usdc_mint,
-        100 * USDC,
-    );
+    let ix = trapot_tests::ix::fund_agent(&trader_pubkey, &trader_pubkey, 1, &env.usdc_mint, 100 * USDC);
     let trader = env.trader.insecure_clone();
     let result = env.send(ix, &[&trader]);
 
@@ -265,26 +226,16 @@ fn req_09_refuses_to_fund_a_non_active_agent() {
 #[test]
 fn req_10_refuses_funding_that_would_exceed_the_ceiling() {
     let mut env = TestEnv::new();
-    env.init_protocol(10_000 * USDC); // depends on IX-01
-    env.create_default_agent(1); // depends on IX-02
+    env.init_protocol(10_000 * USDC);
+    env.create_default_agent(1);
     let trader_pubkey = env.trader.pubkey();
     let trader_usdc = env.give_usdc(&trader_pubkey, 600 * USDC);
     env.force_total_funded(9_500 * USDC);
 
-    let ix = trapot_tests::ix::fund_agent(
-        &trader_pubkey,
-        &trader_pubkey,
-        1,
-        &env.usdc_mint,
-        600 * USDC,
-    );
+    let ix = trapot_tests::ix::fund_agent(&trader_pubkey, &trader_pubkey, 1, &env.usdc_mint, 600 * USDC);
     let trader = env.trader.insecure_clone();
     let result = env.send(ix, &[&trader]);
 
     expect_refused(result, TrapotError::ExceedsFundsCeiling);
-    assert_eq!(
-        env.token_balance(&trader_usdc),
-        600 * USDC,
-        "nothing should have moved"
-    );
+    assert_eq!(env.token_balance(&trader_usdc), 600 * USDC, "nothing should have moved");
 }

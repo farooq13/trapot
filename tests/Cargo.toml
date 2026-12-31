@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 trapot = { path = "../programs/trapot", features = ["no-entrypoint"] }
+mock-swap = { path = "../programs/mock-swap", features = ["no-entrypoint"] }
 anchor-lang = { workspace = true }
 anchor-spl = { workspace = true }
 litesvm = { workspace = true }

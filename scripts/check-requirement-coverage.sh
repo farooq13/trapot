@@ -8,8 +8,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 missing=0
 for id in $(grep -oE 'REQ-[0-9]+' docs/spec/requirements.md | sort -u); do
-  lower=$(echo "$id" | tr 'A-Z' 'a-z' | tr '-' '_')
-  if ! grep -riq "${lower}_" tests/tests/*.rs 2>/dev/null; then
+  number=$(echo "$id" | grep -oE '[0-9]+')
+  # Matches a test named e.g. req_12_... as well as one covering several
+  # requirements at once, e.g. req_11_12_... or req_22_23_...: the number
+  # must appear as its own underscore-delimited segment in a test's name,
+  # not merely as a substring (so REQ-1 doesn't false-match req_12_...).
+  if ! grep -rhoE '^(pub )?fn req_[0-9_]+' tests/tests/*.rs 2>/dev/null \
+      | grep -qE "(^|_)${number}(_|$)"; then
     echo "missing test for $id"
     missing=1
   fi
